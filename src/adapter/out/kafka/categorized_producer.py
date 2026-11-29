@@ -3,6 +3,7 @@
 from confluent_kafka import Producer
 
 from src.domain.models import CategorizedTransaction
+from src.observability import current_traceparent
 
 TX_CATEGORIZED_TOPIC = "tx.categorized"
 
@@ -35,6 +36,7 @@ class KafkaCategorizedEventProducer:
                 ("tenant_id", key),
                 ("idempotency_key", tx.idempotency_key.encode("utf-8")),
                 ("categorization_source", tx.categorization_source.value.encode("utf-8")),
+                ("traceparent", current_traceparent().encode("utf-8")),
             ],
         )
         self._producer.poll(0)

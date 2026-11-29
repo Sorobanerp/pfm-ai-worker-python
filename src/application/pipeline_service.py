@@ -1,5 +1,7 @@
 """3-Layer AI Categorization Pipeline Orchestrator and Inbox Learning Use Case."""
 
+import logging
+
 from src.application.ports import (
     CategorizedEventPublisherPort,
     LlmClassifierPort,
@@ -14,6 +16,8 @@ from src.domain.models import (
 )
 from src.domain.normalizer import MerchantNormalizer
 from src.domain.taxonomy import CategoryCode, CategoryGroup, get_category_group
+
+logger = logging.getLogger("pfm-ai-worker")
 
 CONFIDENCE_THRESHOLD = 0.85
 
@@ -152,7 +156,8 @@ class ThreeLayerCategorizationService:
                     confidence=llm_response.confidence,
                     source=CategorizationSource.LAYER_3_GEMINI_LLM,
                 )
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Layer 3 unavailable, using safe fallback (%s)", type(exc).__name__)
             # Safe Fallback when Gemini fails, times out (8s), or Circuit Breaker is OPEN
             categorized = self._build_unclassified_fallback(
                 raw_tx=raw_tx,
