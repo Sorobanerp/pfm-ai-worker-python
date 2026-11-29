@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextvars
+import ipaddress
 import json
 import os
 import re
@@ -44,17 +46,52 @@ def validate_nfce_access_key(access_key: str) -> str:
 
 
 def validate_external_url_no_ssrf(url: str) -> str:
-    """Block arbitrary external URLs, cloud metadata (169.254.169.254) and private IPs (OWASP A10 SSRF)."""
+    """Allow only https URLs on *.gov.br hostnames; block IP literals, userinfo, odd ports, metadata (OWASP A10)."""
     cleaned = (url or "").strip()
-    parsed = urllib.parse.urlparse(cleaned)
-    if parsed.scheme not in ("https",):
+    try:
+        parsed = urllib.parse.urlparse(cleaned)
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError("SSRF blocked: malformed URL") from exc
+    if parsed.scheme != "https":
         raise ValueError("SSRF blocked: only HTTPS scheme is permitted for external SEFAZ/fiscal URLs")
-    host = (parsed.hostname or "").lower()
-    if not host or host in _BLOCKED_SSRF_HOSTS or host.startswith(("10.", "192.168.", "172.16.", "169.254.")):
-        raise ValueError(f"SSRF blocked: internal or metadata host '{host}' is forbidden")
+    if parsed.username is not None or parsed.password is not None or "@" in (parsed.netloc or ""):
+        raise ValueError("SSRF blocked: userinfo in URL is forbidden")
+    if port not in (None, 443):
+        raise ValueError("SSRF blocked: non-standard port is forbidden")
+    host = (parsed.hostname or "").lower().rstrip(".")
+    try:
+        ipaddress.ip_address(host)
+        is_ip = True
+    except ValueError:
+        is_ip = False
+    if not host or is_ip or host in _BLOCKED_SSRF_HOSTS or host.startswith(("10.", "192.168.", "172.16.", "169.254.")):
+        raise ValueError(f"SSRF blocked: internal, IP-literal or metadata host '{host}' is forbidden")
     if not host.endswith(_ALLOWED_SEFAZ_SUFFIXES):
         raise ValueError(f"SSRF blocked: untrusted external domain '{host}' (only *.gov.br allowed)")
     return cleaned
+
+
+_NFCE_KEY_IN_TEXT_RE = re.compile(r"(?<!\d)(\d{44})(?!\d)")
+
+
+def extract_nfce_access_key(source: str) -> str:
+    """Extract the 44-digit NFC-e access key from a SEFAZ QR-code URL (param `p`/`chNFe`) or raw/spaced text.
+
+    URLs are SSRF-validated (https + *.gov.br) before parsing.
+    """
+    text = (source or "").strip()
+    if text.lower().startswith(("http://", "https://")):
+        validate_external_url_no_ssrf(text)
+        query = urllib.parse.parse_qs(urllib.parse.urlparse(text).query)
+        for name in ("chNFe", "p"):
+            for val in query.get(name, []):
+                m = _NFCE_KEY_IN_TEXT_RE.search(val.split("|")[0])
+                if m:
+                    return validate_nfce_access_key(m.group(1))
+        raise ValueError("Invalid NFC-e URL: access key not found")
+    digits_only = re.sub(r"[\s.]", "", text)
+    return validate_nfce_access_key(digits_only)
 
 
 @dataclass(frozen=True)
@@ -83,6 +120,65 @@ def ensure_traceparent(incoming: str | None = None) -> str:
     if incoming and _W3C_RE.match(incoming.strip()):
         return incoming.strip()
     return f"00-{secrets.token_hex(16)}-{secrets.token_hex(8)}-01"
+
+
+_tenant_ctx: contextvars.ContextVar[str] = contextvars.ContextVar("tenant_id", default="")
+_traceparent_ctx: contextvars.ContextVar[str] = contextvars.ContextVar("traceparent", default="")
+_SENSITIVE_KEYS = (
+    "cpf", "password", "pdf_password", "token", "authorization",
+    "card_number", "secret", "api_key", "apikey", "pan",
+)
+
+
+def set_log_context(tenant_id: str | None, traceparent: str | None) -> str:
+    """Bind tenant_id + W3C traceparent (generated when absent/invalid) to the current context."""
+    tp = ensure_traceparent(traceparent)
+    _tenant_ctx.set(tenant_id or "")
+    _traceparent_ctx.set(tp)
+    return tp
+
+
+def clear_log_context() -> None:
+    _tenant_ctx.set("")
+    _traceparent_ctx.set("")
+
+
+def current_tenant_id() -> str:
+    return _tenant_ctx.get()
+
+
+def current_traceparent() -> str:
+    """Current traceparent; generates and binds one if none is set."""
+    tp = _traceparent_ctx.get()
+    if not tp:
+        tp = ensure_traceparent(None)
+        _traceparent_ctx.set(tp)
+    return tp
+
+
+def traceparent_from_trace_id(trace_id: str | None) -> str | None:
+    """Build a traceparent from a bare 32-hex metadata.trace_id (new span id)."""
+    if trace_id and re.fullmatch(r"[0-9a-f]{32}", trace_id.strip().lower()):
+        return f"00-{trace_id.strip().lower()}-{secrets.token_hex(8)}-01"
+    return None
+
+
+def is_sensitive_key(key: str) -> bool:
+    k = key.lower()
+    return any(s in k for s in _SENSITIVE_KEYS)
+
+
+def mask_value(value: object, key: str = "") -> object:
+    """Recursively mask PII in structured (extra) values."""
+    if key and is_sensitive_key(key):
+        return "[REDACTED]"
+    if isinstance(value, dict):
+        return {str(k): mask_value(v, str(k)) for k, v in value.items()}
+    if isinstance(value, (list, tuple, set)):
+        return [mask_value(v) for v in value]
+    if isinstance(value, (int, float, bool)) or value is None:
+        return value
+    return mask_sensitive_pii(str(value))
 
 
 def mask_sensitive_pii(raw: str) -> str:

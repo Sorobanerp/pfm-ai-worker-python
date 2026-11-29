@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Falha se a cobertura de linhas for menor que --min. Formatos: xml (JaCoCo/Kover) e lcov."""
-import argparse, sys
+import argparse
+import sys
 import xml.etree.ElementTree as ET
 
 ap = argparse.ArgumentParser()
@@ -18,11 +19,12 @@ if a.format == "xml":
     total = covered + missed
 else:
     covered = total = 0
-    for line in open(a.file, encoding="utf-8"):
-        if line.startswith("LF:"):
-            total += int(line[3:])
-        elif line.startswith("LH:"):
-            covered += int(line[3:])
+    with open(a.file, encoding="utf-8") as fh:
+        for line in fh:
+            if line.startswith("LF:"):
+                total += int(line[3:])
+            elif line.startswith("LH:"):
+                covered += int(line[3:])
 
 pct = 100.0 * covered / total if total else 0.0
 print(f"Cobertura de linhas: {pct:.2f}% ({covered}/{total}) - mínimo {a.min:.1f}%")

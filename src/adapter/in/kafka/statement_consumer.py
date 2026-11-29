@@ -8,6 +8,11 @@ from confluent_kafka import Consumer, KafkaError
 
 from src.application.pipeline_service import ThreeLayerCategorizationService
 from src.domain.models import CategorizedTransaction, RawTransaction
+from src.observability import (
+    clear_log_context,
+    set_log_context,
+    traceparent_from_trace_id,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -35,13 +40,28 @@ class StatementRawExtractedConsumer:
             }
         )
 
-    def handle_payload(self, payload_bytes: bytes | str) -> list[CategorizedTransaction]:
-        """Parse either a single transaction event or a batch statement event and process each item."""
+    @staticmethod
+    def _header(headers: Any, name: str) -> str | None:
+        for k, v in headers or []:
+            if k == name and v is not None:
+                return v.decode("utf-8", "replace") if isinstance(v, bytes) else str(v)
+        return None
+
+    def handle_payload(
+        self, payload_bytes: bytes | str, headers: Any = None
+    ) -> list[CategorizedTransaction]:
+        """Parse a single/batch event, bind tenant_id + traceparent log/trace context, process each item."""
         data: dict[str, Any] = (
             json.loads(payload_bytes.decode("utf-8"))
             if isinstance(payload_bytes, bytes)
             else json.loads(payload_bytes)
         )
+        meta = data.get("metadata") if isinstance(data.get("metadata"), dict) else {}
+        tenant = self._header(headers, "tenant_id") or data.get("tenant_id") or meta.get("tenant_id") or ""
+        traceparent = self._header(headers, "traceparent") or traceparent_from_trace_id(
+            meta.get("trace_id") or data.get("trace_id")
+        )
+        set_log_context(str(tenant), traceparent)
 
         # Support both single transaction payload and batch statement payload with `transactions` list
         if "transactions" in data and isinstance(data["transactions"], list):
@@ -82,8 +102,8 @@ class StatementRawExtractedConsumer:
                 from decimal import Decimal
 
                 out["amount"] = Decimal(str(out["amount"])).quantize(Decimal("0.0001"))
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception:
+                logger.warning("Could not normalize amount; leaving original value", exc_info=True)
         return out
 
     def poll_once(self, timeout: float = 1.0) -> list[CategorizedTransaction]:
@@ -97,7 +117,7 @@ class StatementRawExtractedConsumer:
             return []
 
         try:
-            processed = self.handle_payload(msg.value())
+            processed = self.handle_payload(msg.value(), msg.headers())
             for item in processed:
                 logger.debug(
                     "Kafka event categorized | topic=%s tenant_id=%s category=%s confidence=%s layer=%s",
@@ -110,8 +130,10 @@ class StatementRawExtractedConsumer:
         except Exception as exc:  # noqa: BLE001
             logger.warning("Malformed event routed to DLQ handling / skipped safely: %s", exc)
             self._consumer.commit(message=msg, asynchronous=False)
+            clear_log_context()
             return []
         self._consumer.commit(message=msg, asynchronous=False)
+        clear_log_context()
         return processed
 
     def subscribe(self) -> None:
