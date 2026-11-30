@@ -7,6 +7,7 @@ from typing import Any
 from confluent_kafka import Consumer, KafkaError
 
 from src.application.pipeline_service import ThreeLayerCategorizationService
+from src.config import build_confluent_kafka_auth_config
 from src.domain.models import CategorizedTransaction, RawTransaction
 from src.observability import (
     clear_log_context,
@@ -37,6 +38,7 @@ class StatementRawExtractedConsumer:
                 "group.id": group_id,
                 "auto.offset.reset": "earliest",
                 "enable.auto.commit": False,
+                **build_confluent_kafka_auth_config(),
             }
         )
 

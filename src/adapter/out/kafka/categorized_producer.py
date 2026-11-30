@@ -2,6 +2,7 @@
 
 from confluent_kafka import Producer
 
+from src.config import build_confluent_kafka_auth_config
 from src.domain.models import CategorizedTransaction
 from src.observability import current_traceparent
 
@@ -22,6 +23,7 @@ class KafkaCategorizedEventProducer:
                 "bootstrap.servers": bootstrap_servers,
                 "acks": "all",
                 "enable.idempotence": True,
+                **build_confluent_kafka_auth_config(),
             }
         )
 
