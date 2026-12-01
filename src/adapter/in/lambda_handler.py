@@ -11,6 +11,8 @@ import base64
 import json
 import logging
 import os
+import sys
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from src.application.pipeline_service import ThreeLayerCategorizationService
@@ -22,6 +24,7 @@ from src.application.ports import (
 )
 from src.domain.models import CategorizedTransaction, LearnedRule, RawTransaction
 from src.domain.taxonomy import CategoryCode, CategoryGroup
+from src.observability import mask_sensitive_pii
 
 logger = logging.getLogger(__name__)
 
@@ -85,48 +88,185 @@ def _decode_record_payload(raw_value: Any) -> dict[str, Any]:
     raise ValueError(f"Unsupported event payload type: {type(raw_value).__name__}")
 
 
-def _extract_raw_transactions(event: dict[str, Any]) -> list[RawTransaction]:
-    items: list[dict[str, Any]] = []
+def _normalize_bff_event(item: dict[str, Any]) -> dict[str, Any]:
+    """Maps the BFF Go `StatementExtractedKafkaEvent` (flat, one transaction per record) to `RawTransaction`.
 
-    # 1. Kafka / Upstash Event Source Mapping (`records`: { "topic-0": [ { "value": ... } ] })
-    if "records" in event and isinstance(event["records"], dict):
-        for partition_records in event["records"].values():
-            for rec in partition_records:
-                payload = _decode_record_payload(rec.get("value", "{}"))
-                items.extend(_flatten_payload(payload))
-    # 2. AWS SQS Event (`Records`: [ { "body": "..." } ])
-    elif "Records" in event and isinstance(event["Records"], list):
-        for rec in event["Records"]:
-            payload = _decode_record_payload(rec.get("body", "{}"))
-            items.extend(_flatten_payload(payload))
-    # 3. Direct invocation (single tx or batch `transactions`)
-    else:
-        items.extend(_flatten_payload(event))
-
-    return [RawTransaction.model_validate(item) for item in items]
+    BFF fields: tenant_id, idempotency_key, statement_id, card_last_four, transaction_date, raw_description,
+    merchant_normalized, amount (fixed-4 string), currency, installment_number, total_installments, kind,
+    occurred_at, trace_id, traceparent. Legacy RawTransaction-shaped payloads pass through unchanged.
+    """
+    out = dict(item)
+    if not out.get("competence_date") and out.get("transaction_date"):
+        out["competence_date"] = out["transaction_date"]
+    if not out.get("transaction_date") and out.get("competence_date"):
+        out["transaction_date"] = out["competence_date"]
+    if not out.get("card_last4"):
+        last = str(out.get("card_last_four") or "").strip()
+        out["card_last4"] = last[-4:] if len(last) >= 4 else "0000"
+    if "installment_current" not in out and "installment_number" in out:
+        out["installment_current"] = max(1, int(out["installment_number"] or 1))
+    if "installment_total" not in out and "total_installments" in out:
+        out["installment_total"] = max(1, int(out["total_installments"] or 1))
+    if out.get("kind") and "transaction_type" not in out:
+        out["transaction_type"] = str(out["kind"])
+    if not out.get("currency"):
+        out.pop("currency", None)
+    if "amount" in out:
+        try:
+            out["amount"] = Decimal(str(out["amount"])).quantize(Decimal("0.0001"))
+        except (InvalidOperation, ValueError):
+            pass  # left as-is: pydantic validation rejects it and the record is skipped
+    return out
 
 
 def _flatten_payload(data: dict[str, Any]) -> list[dict[str, Any]]:
     if "transactions" in data and isinstance(data["transactions"], list):
-        tenant_id = data.get("tenant_id", "")
-        statement_id = data.get("statement_id", "")
-        card_last4 = data.get("card_last4", "0000")
-        competence_date = data.get("competence_date")
-        return [
-            {
-                "tenant_id": tenant_id,
-                "statement_id": statement_id,
-                "card_last4": card_last4,
-                "competence_date": competence_date,
-                **tx,
-            }
-            for tx in data["transactions"]
-        ]
-    return [data]
+        base = {
+            "tenant_id": data.get("tenant_id", ""),
+            "statement_id": data.get("statement_id", ""),
+            "card_last4": data.get("card_last4", "0000"),
+            "competence_date": data.get("competence_date"),
+        }
+        return [_normalize_bff_event({**base, **tx}) for tx in data["transactions"]]
+    return [_normalize_bff_event(data)]
+
+
+def _iter_payloads(event: dict[str, Any]) -> list[dict[str, Any]]:
+    payloads: list[dict[str, Any]] = []
+    # 1. Kafka Event Source Mapping, self-managed (`records`: { "topic-partition": [ { "value": b64 } ] })
+    if "records" in event and isinstance(event["records"], dict):
+        for partition_records in event["records"].values():
+            for rec in partition_records:
+                try:
+                    payloads.append(_decode_record_payload(rec.get("value", "{}")))
+                except (ValueError, TypeError) as exc:
+                    logger.warning("skipping undecodable record: %s", type(exc).__name__)
+    # 2. AWS SQS Event (`Records`: [ { "body": "..." } ])
+    elif "Records" in event and isinstance(event["Records"], list):
+        for rec in event["Records"]:
+            payloads.append(_decode_record_payload(rec.get("body", "{}")))
+    # 3. Direct invocation (single tx or batch `transactions`)
+    else:
+        payloads.append(event)
+    return payloads
+
+
+def _extract_raw_transactions(event: dict[str, Any]) -> list[RawTransaction]:
+    """Strict extraction (raises on invalid items). Used by direct/SQS paths and tests."""
+    items: list[dict[str, Any]] = []
+    for payload in _iter_payloads(event):
+        items.extend(_flatten_payload(payload))
+    return [RawTransaction.model_validate(item) for item in items]
+
+
+def _extract_raw_transactions_tolerant(event: dict[str, Any]) -> tuple[list[RawTransaction], int]:
+    """Poison-pill safe extraction for ESM batches: invalid records are counted and skipped (never retried forever)."""
+    valid: list[RawTransaction] = []
+    skipped = 0
+    for payload in _iter_payloads(event):
+        try:
+            items = _flatten_payload(payload)
+        except (ValueError, TypeError, KeyError):
+            skipped += 1
+            continue
+        for item in items:
+            try:
+                valid.append(RawTransaction.model_validate(item))
+            except ValueError:
+                skipped += 1
+                logger.warning("skipping invalid statement event (validation failed)")
+    return valid, skipped
+
+
+class _JsonLogFormatter(logging.Formatter):
+    """Structured JSON logs (Datadog Unified Service Tagging) with PII masking; stdout only (no CloudWatch)."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        from src.observability import current_tenant_id, current_traceparent
+
+        tp = current_traceparent()
+        parts = tp.split("-")
+        payload = {
+            "level": record.levelname,
+            "logger": record.name,
+            "message": mask_sensitive_pii(record.getMessage()),
+            "service": os.getenv("DD_SERVICE", "pfm-ai-worker-python"),
+            "env": os.getenv("DD_ENV", os.getenv("APP_ENV", "dev")),
+            "version": os.getenv("DD_VERSION", "dev"),
+            "dd.trace_id": parts[1] if len(parts) > 2 else "",
+            "dd.span_id": parts[2] if len(parts) > 2 else "",
+            "tenant_id": current_tenant_id(),
+        }
+        if record.exc_info:
+            payload["error.kind"] = record.exc_info[0].__name__ if record.exc_info[0] else ""
+        return json.dumps(payload)
+
+
+_LOGGING_READY = False
+
+
+def _configure_logging() -> None:
+    global _LOGGING_READY
+    if _LOGGING_READY:
+        return
+    root = logging.getLogger()
+    handler = logging.StreamHandler(sys.stdout)
+    handler.setFormatter(_JsonLogFormatter())
+    for h in list(root.handlers):
+        root.removeHandler(h)
+    root.addHandler(handler)
+    root.setLevel(os.getenv("LOG_LEVEL", "INFO").upper())
+    _LOGGING_READY = True
 
 
 _CACHED_SERVICE: ThreeLayerCategorizationService | None = None
 _CACHED_COLLECTOR: CollectingEventPublisher | None = None
+_CACHED_KAFKA: Any = None
+_KAFKA_INIT_DONE = False
+
+
+def _get_kafka_publisher() -> Any:
+    """Cold-start Kafka producer (cached). Returns None when Kafka is not configured/disabled."""
+    global _CACHED_KAFKA, _KAFKA_INIT_DONE
+    if _KAFKA_INIT_DONE:
+        return _CACHED_KAFKA
+    _KAFKA_INIT_DONE = True
+    if os.getenv("KAFKA_PUBLISH_ENABLED", "true").strip().lower() != "true":
+        return None
+    from src.adapter.out.kafka.credentials import load_kafka_credentials
+
+    creds = load_kafka_credentials()
+    if creds is None:
+        logger.warning("Kafka credentials not configured; results are returned but not published")
+        return None
+    from src.adapter.out.kafka.categorized_producer import KafkaCategorizedEventProducer
+
+    _CACHED_KAFKA = KafkaCategorizedEventProducer(
+        bootstrap_servers=creds.bootstrap_servers,
+        topic=os.getenv("TX_CATEGORIZED_TOPIC", "tx.categorized"),
+        auth_config=creds.confluent_config(),
+    )
+    logger.info("Kafka producer initialised for topic %s", os.getenv("TX_CATEGORIZED_TOPIC", "tx.categorized"))
+    return _CACHED_KAFKA
+
+
+def _build_llm_classifier() -> LlmClassifierPort:
+    """Layer 3: Gemini only when a non-empty key secret exists AND the SDK is packaged; else safe fallback."""
+    from src.adapter.out.kafka.credentials import load_optional_secret_string
+
+    key = os.getenv("GEMINI_API_KEY", "").strip() or load_optional_secret_string(
+        os.getenv("GEMINI_API_KEY_SECRET_ARN", "")
+    )
+    if key:
+        try:
+            from src.adapter.out.gemini.gemini_classifier import (
+                GeminiStructuredClassifierAdapter,
+            )
+
+            return GeminiStructuredClassifierAdapter(api_key=key)  # type: ignore[return-value]
+        except Exception:  # noqa: BLE001
+            logger.warning("Gemini adapter unavailable; Layer 3 uses SYS_UNCLASSIFIED fallback")
+    return FallbackLlmClassifier()
 
 
 def _get_service(
@@ -135,13 +275,15 @@ def _get_service(
 ) -> tuple[ThreeLayerCategorizationService, CollectingEventPublisher]:
     global _CACHED_SERVICE, _CACHED_COLLECTOR
     if publisher is not None or llm_classifier is not None or _CACHED_SERVICE is None:
-        collector = CollectingEventPublisher(downstream_publisher=publisher)
+        use_default = publisher is None and llm_classifier is None
+        downstream = publisher if publisher is not None else (_get_kafka_publisher() if use_default else None)
+        collector = CollectingEventPublisher(downstream_publisher=downstream)
         service = ThreeLayerCategorizationService(
             rule_repository=InMemoryZeroDbRuleRepository(),
-            llm_classifier=llm_classifier or FallbackLlmClassifier(),
+            llm_classifier=llm_classifier or (_build_llm_classifier() if use_default else FallbackLlmClassifier()),
             event_publisher=collector,
         )
-        if publisher is None and llm_classifier is None:
+        if use_default:
             _CACHED_SERVICE = service
             _CACHED_COLLECTOR = collector
         return service, collector
@@ -157,14 +299,33 @@ def handler(
     publisher: CategorizedEventPublisherPort | None = None,
     llm_classifier: LlmClassifierPort | None = None,
 ) -> dict[str, Any]:
-    """AWS Lambda Arm64 handler (ADR-009): categorizes transactions without PostgreSQL access."""
+    """AWS Lambda Arm64 handler (ADR-009): categorizes and publishes to `tx.categorized` (no PostgreSQL)."""
+    _configure_logging()
     service, collector = _get_service(publisher=publisher, llm_classifier=llm_classifier)
-    raw_transactions = _extract_raw_transactions(event)
+    is_esm = isinstance(event, dict) and isinstance(event.get("records"), dict)
+    if is_esm:
+        raw_transactions, skipped = _extract_raw_transactions_tolerant(event)
+    else:
+        raw_transactions, skipped = _extract_raw_transactions(event), 0
 
     categorized = [service.categorize_transaction(tx) for tx in raw_transactions]
+
+    downstream = getattr(collector, "_downstream", None)
+    flush = getattr(downstream, "flush", None)
+    if callable(flush):
+        flush()  # raises KafkaPublishError => Lambda fails => ESM retries (consumer dedupes by idempotency_key)
+
+    logger.info(
+        "batch processed | processed=%d skipped=%d published=%s",
+        len(categorized),
+        skipped,
+        callable(flush),
+    )
     return {
         "statusCode": 200,
         "topic": os.getenv("TX_CATEGORIZED_TOPIC", "tx.categorized"),
         "processedCount": len(categorized),
+        "skippedCount": skipped,
+        "published": callable(flush),
         "events": [tx.model_dump(mode="json") for tx in collector.published],
     }

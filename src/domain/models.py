@@ -38,6 +38,7 @@ class RawTransaction(BaseModel):
     amount: Decimal = Field(..., decimal_places=4)
     installment_current: int = Field(default=1, ge=1)
     installment_total: int = Field(default=1, ge=1)
+    currency: str = Field(default="BRL", min_length=3, max_length=3)
     transaction_type: str = Field(default="PURCHASE")
     initial_category_hint: str | None = Field(default=None)
 
@@ -75,6 +76,8 @@ class CategorizedTransaction(BaseModel):
     amount: Decimal
     installment_current: int
     installment_total: int
+    currency: str = "BRL"
+    transaction_type: str = "PURCHASE"
     category_group: CategoryGroup
     category_code: CategoryCode
     ledger_category_code: str = Field(default="OUTROS")
