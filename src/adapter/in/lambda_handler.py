@@ -292,6 +292,65 @@ def _get_service(
     return _CACHED_SERVICE, _CACHED_COLLECTOR
 
 
+_OTEL_PROVIDER: Any = None
+_OTEL_INIT_DONE = False
+
+
+def _get_otel_provider() -> Any:
+    """Cold-start OpenTelemetry TracerProvider exporting OTLP/HTTP to Grafana Cloud Tempo."""
+    global _OTEL_PROVIDER, _OTEL_INIT_DONE
+    if _OTEL_INIT_DONE:
+        return _OTEL_PROVIDER
+    _OTEL_INIT_DONE = True
+    try:
+        import urllib.parse
+
+        from opentelemetry import trace
+        from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+        from opentelemetry.sdk.resources import Resource
+        from opentelemetry.sdk.trace import TracerProvider
+        from opentelemetry.sdk.trace.export import BatchSpanProcessor
+
+        from src.adapter.out.kafka.credentials import load_optional_secret_string
+
+        ep = os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT", "").strip()
+        hdr_raw = os.getenv("OTEL_EXPORTER_OTLP_HEADERS", "").strip()
+        secret_arn = os.getenv("OTEL_CREDENTIAL_ARN", "").strip()
+        if (not ep or not hdr_raw) and secret_arn:
+            raw_json = load_optional_secret_string(secret_arn)
+            if raw_json:
+                parsed = json.loads(raw_json)
+                ep = ep or str(parsed.get("OTEL_EXPORTER_OTLP_ENDPOINT", "")).strip()
+                hdr_raw = hdr_raw or str(parsed.get("OTEL_EXPORTER_OTLP_HEADERS", "")).strip()
+        if not ep or "otel-collector.pfm.internal" in ep:
+            return None
+
+        ep = ep.rstrip("/")
+        if not ep.endswith("/v1/traces"):
+            ep = ep + "/v1/traces"
+
+        headers: dict[str, str] = {}
+        for part in hdr_raw.split(","):
+            if "=" in part:
+                k, v = part.split("=", 1)
+                headers[k.strip()] = urllib.parse.unquote(v.strip())
+
+        resource = Resource.create(
+            {
+                "service.name": os.getenv("OTEL_SERVICE_NAME", "pfm-ai-worker-python"),
+                "deployment.environment": os.getenv("APP_ENV", "dev"),
+                "service.version": os.getenv("APP_VERSION", "dev-v1"),
+            }
+        )
+        provider = TracerProvider(resource=resource)
+        provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter(endpoint=ep, headers=headers)))
+        trace.set_tracer_provider(provider)
+        _OTEL_PROVIDER = provider
+    except Exception:  # noqa: BLE001
+        _OTEL_PROVIDER = None
+    return _OTEL_PROVIDER
+
+
 def handler(
     event: dict[str, Any],
     context: Any = None,
@@ -301,6 +360,7 @@ def handler(
 ) -> dict[str, Any]:
     """AWS Lambda Arm64 handler (ADR-009): categorizes and publishes to `tx.categorized` (no PostgreSQL)."""
     _configure_logging()
+    otel_provider = _get_otel_provider()
     service, collector = _get_service(publisher=publisher, llm_classifier=llm_classifier)
     is_esm = isinstance(event, dict) and isinstance(event.get("records"), dict)
     if is_esm:
@@ -308,12 +368,42 @@ def handler(
     else:
         raw_transactions, skipped = _extract_raw_transactions(event), 0
 
-    categorized = [service.categorize_transaction(tx) for tx in raw_transactions]
+    span_ctx = None
+    tracer = None
+    if otel_provider is not None:
+        try:
+            from opentelemetry import trace as otel_trace
+            from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 
-    downstream = getattr(collector, "_downstream", None)
-    flush = getattr(downstream, "flush", None)
-    if callable(flush):
-        flush()  # raises KafkaPublishError => Lambda fails => ESM retries (consumer dedupes by idempotency_key)
+            from src.observability import current_traceparent
+
+            tracer = otel_trace.get_tracer("pfm-ai-worker-python")
+            parent_ctx = TraceContextTextMapPropagator().extract({"traceparent": current_traceparent()})
+            span_ctx = tracer.start_as_current_span("kafka.consume statement.raw.extracted", context=parent_ctx)
+        except Exception:  # noqa: BLE001
+            span_ctx = None
+
+    if span_ctx is not None:
+        with span_ctx as span:
+            span.set_attribute("pfm.batch.size", len(raw_transactions))
+            categorized = [service.categorize_transaction(tx) for tx in raw_transactions]
+            downstream = getattr(collector, "_downstream", None)
+            flush = getattr(downstream, "flush", None)
+            if callable(flush):
+                flush()
+            span.set_attribute("pfm.batch.processed", len(categorized))
+    else:
+        categorized = [service.categorize_transaction(tx) for tx in raw_transactions]
+        downstream = getattr(collector, "_downstream", None)
+        flush = getattr(downstream, "flush", None)
+        if callable(flush):
+            flush()  # raises KafkaPublishError => Lambda fails => ESM retries (consumer dedupes by idempotency_key)
+
+    if otel_provider is not None:
+        try:
+            otel_provider.force_flush(timeout_millis=5000)
+        except Exception:  # noqa: BLE001
+            pass
 
     logger.info(
         "batch processed | processed=%d skipped=%d published=%s",
