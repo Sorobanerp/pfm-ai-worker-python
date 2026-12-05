@@ -306,7 +306,9 @@ def _get_otel_provider() -> Any:
         import urllib.parse
 
         from opentelemetry import trace
-        from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+        from opentelemetry.exporter.otlp.proto.http.trace_exporter import (
+            OTLPSpanExporter,
+        )
         from opentelemetry.sdk.resources import Resource
         from opentelemetry.sdk.trace import TracerProvider
         from opentelemetry.sdk.trace.export import BatchSpanProcessor
@@ -373,7 +375,9 @@ def handler(
     if otel_provider is not None:
         try:
             from opentelemetry import trace as otel_trace
-            from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
+            from opentelemetry.trace.propagation.tracecontext import (
+                TraceContextTextMapPropagator,
+            )
 
             from src.observability import current_traceparent
 
@@ -403,7 +407,7 @@ def handler(
         try:
             otel_provider.force_flush(timeout_millis=5000)
         except Exception:  # noqa: BLE001
-            pass
+            logger.debug("OTel force_flush skipped during Lambda teardown")
 
     logger.info(
         "batch processed | processed=%d skipped=%d published=%s",
