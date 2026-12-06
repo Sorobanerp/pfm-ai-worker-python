@@ -26,7 +26,7 @@ _ACQUIRER_PREFIX_PATTERN = re.compile(
 
 # Installment tokens embedded in raw descriptions (e.g., "02/10" or "PARC 02/10")
 _INSTALLMENT_SUFFIX_PATTERN = re.compile(
-    r"\s+(?:PARC\s*)?\d{2}/\d{2}\s*$",
+    r"[ \t]+(?:PARC[ \t]*)?\d{2}/\d{2}[ \t]*$",
     re.IGNORECASE,
 )
 
