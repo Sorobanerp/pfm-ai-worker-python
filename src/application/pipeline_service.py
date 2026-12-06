@@ -1,5 +1,7 @@
 """3-Layer AI Categorization Pipeline Orchestrator and Inbox Learning Use Case."""
 
+import logging
+
 from src.application.ports import (
     CategorizedEventPublisherPort,
     LlmClassifierPort,
@@ -14,6 +16,8 @@ from src.domain.models import (
 )
 from src.domain.normalizer import MerchantNormalizer
 from src.domain.taxonomy import CategoryCode, CategoryGroup, get_category_group
+
+logger = logging.getLogger("pfm-ai-worker")
 
 CONFIDENCE_THRESHOLD = 0.85
 
@@ -73,6 +77,8 @@ class ThreeLayerCategorizationService:
                 amount=raw_tx.amount,
                 installment_current=raw_tx.installment_current,
                 installment_total=raw_tx.installment_total,
+                currency=raw_tx.currency,
+                transaction_type=raw_tx.transaction_type,
                 category_group=learned_rule.category_group,
                 category_code=learned_rule.category_code,
                 confidence=learned_rule.confidence,
@@ -102,6 +108,8 @@ class ThreeLayerCategorizationService:
                 amount=raw_tx.amount,
                 installment_current=raw_tx.installment_current,
                 installment_total=raw_tx.installment_total,
+                currency=raw_tx.currency,
+                transaction_type=raw_tx.transaction_type,
                 category_group=category_group,
                 category_code=norm.matched_category,
                 confidence=norm.confidence,
@@ -137,6 +145,8 @@ class ThreeLayerCategorizationService:
                     amount=raw_tx.amount,
                     installment_current=raw_tx.installment_current,
                     installment_total=raw_tx.installment_total,
+                    currency=raw_tx.currency,
+                    transaction_type=raw_tx.transaction_type,
                     category_group=get_category_group(llm_response.category_code),
                     category_code=llm_response.category_code,
                     confidence=llm_response.confidence,
@@ -152,7 +162,8 @@ class ThreeLayerCategorizationService:
                     confidence=llm_response.confidence,
                     source=CategorizationSource.LAYER_3_GEMINI_LLM,
                 )
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Layer 3 unavailable, using safe fallback (%s)", type(exc).__name__)
             # Safe Fallback when Gemini fails, times out (8s), or Circuit Breaker is OPEN
             categorized = self._build_unclassified_fallback(
                 raw_tx=raw_tx,
@@ -189,6 +200,8 @@ class ThreeLayerCategorizationService:
             amount=raw_tx.amount,
             installment_current=raw_tx.installment_current,
             installment_total=raw_tx.installment_total,
+            currency=raw_tx.currency,
+            transaction_type=raw_tx.transaction_type,
             category_group=CategoryGroup.SYSTEM_CONTROL,
             category_code=CategoryCode.SYS_UNCLASSIFIED,
             confidence=confidence,

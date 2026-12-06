@@ -32,12 +32,13 @@ class GeminiStructuredClassifierAdapter:
         amount_str: str,
     ) -> LlmClassificationResponse:
         if self._client is None:
+            # No API key (local/dev): never fabricate a category; safe low-confidence fallback.
             return LlmClassificationResponse(
-                category_group=CategoryGroup.VARIABLE_LIFESTYLE,
-                category_code=CategoryCode.VAR_FOOD_RESTAURANT,
-                confidence=0.92,
-                merchant_clean=(merchant_clean or raw_description or "LOCAL MERCHANT").strip(),
-                reasoning="Local deterministic mode (APP_ENV=local without GEMINI_API_KEY)",
+                category_group=CategoryGroup.SYSTEM_CONTROL,
+                category_code=CategoryCode.SYS_UNCLASSIFIED,
+                confidence=0.0,
+                merchant_clean=(merchant_clean or raw_description or "UNKNOWN").strip() or "UNKNOWN",
+                reasoning="Gemini disabled: GEMINI_API_KEY not configured",
             )
         prompt = (
             "Classifique o lançamento de cartão de crédito brasileiro na Taxonomia Oficial de 2 Níveis.\n"

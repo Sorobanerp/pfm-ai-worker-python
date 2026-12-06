@@ -134,6 +134,7 @@ def test_kafka_categorized_producer() -> None:
         assert mock_producer.produce.called
         assert mock_producer.poll.called
 
+        mock_producer.flush.return_value = 0
         producer.flush(1.0)
         assert mock_producer.flush.called
 
