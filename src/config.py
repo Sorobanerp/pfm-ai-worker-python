@@ -43,9 +43,10 @@ def _load_dotenv_if_local(path: str = ".env.local") -> None:
 
 
 def load_config() -> WorkerConfig:
-    if os.getenv("APP_ENV", "").strip().lower() == "local":
+    env_lower = os.getenv("APP_ENV", "").strip().lower()
+    is_local = env_lower in ("local", "development")
+    if is_local:
         _load_dotenv_if_local(".env.local")
-    is_local = os.getenv("APP_ENV", "").strip().lower() == "local"
     default_kafka = "localhost:9092" if is_local else "localhost:19092"
     broker = (
         os.getenv("KAFKA_BROKER", "").strip()
