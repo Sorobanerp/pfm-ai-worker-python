@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pfm-ai-worker-python"
-version = "2.0.0"
+version = "2.0.1"
 description = "PFM 3-Layer AI Categorization & Merchant Normalization Worker (Hexagonal Architecture)"
 readme = "README.md"
 requires-python = ">=3.12"

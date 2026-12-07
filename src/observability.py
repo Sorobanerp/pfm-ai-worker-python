@@ -15,6 +15,9 @@ DEFAULT_OTLP_ENDPOINT = "https://otel-collector.pfm.internal:4318"
 DEFAULT_SERVICE_NAME = "pfm-ai-worker-python"
 
 _CPF_RE = re.compile(r"\b\d{3}\.?\d{3}\.?\d{3}-\d{2}\b|\b\d{11}\b")
+_CNPJ_RE = re.compile(r"\b\d{2}\.\d{3}\.\d{3}/\d{4}-\d{2}\b")
+_EMAIL_RE = re.compile(r"[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}")
+_BEARER_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9\-._~+/]+=*")
 _CPF_KV_RE = re.compile(r'(?i)("?cpf"?\s*[:=]\s*"?)([^"\s,}]+)("?)')
 _PAN_RE = re.compile(r"\b(?:\d[ -]*?){13,16}\b")
 _CARD_KV_RE = re.compile(r'(?i)("?(?:card_?number|pan)"?\s*[:=]\s*"?)([^"\s,}]+)("?)')
@@ -23,8 +26,33 @@ _PASS_RE = re.compile(
 )
 _NFCE_KEY_44_RE = re.compile(r"^\d{44}$")
 _W3C_RE = re.compile(r"^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$")
+_TENANT_UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 _ALLOWED_SEFAZ_SUFFIXES = (".gov.br", ".sefaz.gov.br", ".fazenda.gov.br")
 _BLOCKED_SSRF_HOSTS = ("169.254.169.254", "127.0.0.1", "localhost", "0.0.0.0", "[::1]", "metadata.google.internal")
+
+
+def is_valid_tenant_uuid(tenant_id: str | None) -> bool:
+    """Return True when tenant_id is a valid RFC 4122 UUID string."""
+    return bool(tenant_id and _TENANT_UUID_RE.match(str(tenant_id).strip()))
+
+
+def validate_tenant_uuid(tenant_id: str | None) -> str:
+    """Strictly validate that tenant_id is a non-empty RFC 4122 UUID."""
+    cleaned = str(tenant_id or "").strip()
+    if not _TENANT_UUID_RE.match(cleaned):
+        raise ValueError("Invalid or missing tenant_id: must be a valid UUID")
+    return cleaned
+
+
+def validate_tenant_access(authenticated_tenant_id: str | None, payload_tenant_id: str | None) -> str:
+    """Enforce Zero-Trust tenant isolation between envelope/header tenant and payload tenant."""
+    auth_tenant = validate_tenant_uuid(authenticated_tenant_id)
+    req_tenant = str(payload_tenant_id or "").strip()
+    if req_tenant:
+        req_tenant = validate_tenant_uuid(req_tenant)
+        if auth_tenant.lower() != req_tenant.lower():
+            raise ValueError("Cross-tenant access rejected: payload tenant_id does not match envelope tenant_id")
+    return auth_tenant
 
 
 def validate_pdf_magic_bytes_in_ram(payload: bytes | bytearray | memoryview) -> bool:
@@ -184,9 +212,12 @@ def mask_value(value: object, key: str = "") -> object:
 def mask_sensitive_pii(raw: str) -> str:
     if not raw:
         return ""
-    masked = _PASS_RE.sub(r"\1[REDACTED]\3", raw)
+    masked = _BEARER_RE.sub("Bearer [REDACTED]", raw)
+    masked = _PASS_RE.sub(r"\1[REDACTED]\3", masked)
     masked = _CARD_KV_RE.sub(r"\1[PAN_MASKED]\3", masked)
     masked = _CPF_KV_RE.sub(r"\1[CPF_MASKED]\3", masked)
+    masked = _EMAIL_RE.sub("[EMAIL_MASKED]", masked)
+    masked = _CNPJ_RE.sub("[CNPJ_MASKED]", masked)
     masked = _PAN_RE.sub("[PAN_MASKED]", masked)
     masked = _CPF_RE.sub("[CPF_MASKED]", masked)
     return masked
