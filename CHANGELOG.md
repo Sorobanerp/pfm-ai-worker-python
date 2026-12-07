@@ -6,6 +6,9 @@ Todas as alterações notáveis neste repositório são documentadas neste arqui
 
 ## [Unreleased]
 
+### Security
+- **Fail-Closed Default Environment (`src/config.py`, `src/main.py`):** Removido fallback inseguro `APP_ENV=local` no formatador de logs estruturados (padrão `prod`) e padronizada detecção explícita de ambiente local exclusivamente para `APP_ENV in ("local", "development")`.
+
 ---
 
 ## [2.0.1] - 2026-12-06

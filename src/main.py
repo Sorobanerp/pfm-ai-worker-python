@@ -44,7 +44,7 @@ class DatadogStructuredJsonFormatter(logging.Formatter):
             "timestamp": datetime.now(UTC).isoformat(),
             "level": record.levelname,
             "service": os.getenv("DD_SERVICE", "pfm-ai-worker-python"),
-            "env": os.getenv("DD_ENV") or os.getenv("APP_ENV", "local"),
+            "env": os.getenv("DD_ENV") or os.getenv("APP_ENV", "prod"),
             "version": os.getenv("DD_VERSION", "0.1.0"),
             "tenant_id": current_tenant_id(),
             "trace_id": trace_id,
