@@ -8,6 +8,19 @@ Todas as alterações notáveis neste repositório são documentadas neste arqui
 
 ---
 
+## [2.0.1] - 2026-12-06
+
+### Security
+- **Zero-Trust Envelope & Tenant Validation:** Validação estrita de envelope JSON e `tenant_id` (UUID RFC 4122) em `src/adapter/in/lambda_handler.py` e `src/adapter/in/kafka/statement_consumer.py`, rejeitando payloads inválidos, UUIDs ausentes/malformados e acessos cross-tenant entre envelope/header e itens do lote.
+- **Bandit B101 Hardening:** Substituição de `assert` em código de produção (`src/adapter/in/lambda_handler.py`) por `RuntimeError` explícito.
+- **LGPD Log Sanitization:** Ampliação de `mask_sensitive_pii` em `src/observability.py` para cobrir e-mails, CNPJs e tokens `Bearer`, além de sanitização de mensagens de exceção no consumidor Kafka.
+- **Supply Chain CI:** Pinagem do reusable workflow em `.github/workflows/ci.yml` para SHA de commit imutável de 40 caracteres.
+
+### Changed
+- Cobertura de testes unitários elevada acima de **90%** (excluindo `src/contracts/*`), cobrindo `lambda_handler`, `credentials`, `config`, `statement_consumer` e `observability`.
+
+---
+
 ## [2.0.0] - 2026-12-06
 
 ### Breaking Changes

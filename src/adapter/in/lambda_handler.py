@@ -24,7 +24,14 @@ from src.application.ports import (
 )
 from src.domain.models import CategorizedTransaction, LearnedRule, RawTransaction
 from src.domain.taxonomy import CategoryCode, CategoryGroup
-from src.observability import mask_sensitive_pii
+from src.observability import (
+    clear_log_context,
+    mask_sensitive_pii,
+    set_log_context,
+    traceparent_from_trace_id,
+    validate_tenant_access,
+    validate_tenant_uuid,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -120,31 +127,58 @@ def _normalize_bff_event(item: dict[str, Any]) -> dict[str, Any]:
 
 
 def _flatten_payload(data: dict[str, Any]) -> list[dict[str, Any]]:
-    if "transactions" in data and isinstance(data["transactions"], list):
+    if not isinstance(data, dict) or not data:
+        raise ValueError("Invalid event envelope: payload must be a non-empty JSON object")
+    if "transactions" in data:
+        if not isinstance(data["transactions"], list) or not data["transactions"]:
+            raise ValueError("Invalid event envelope: 'transactions' must be a non-empty list")
+        envelope_tenant = validate_tenant_uuid(data.get("tenant_id"))
         base = {
-            "tenant_id": data.get("tenant_id", ""),
+            "tenant_id": envelope_tenant,
             "statement_id": data.get("statement_id", ""),
             "card_last4": data.get("card_last4", "0000"),
             "competence_date": data.get("competence_date"),
         }
-        return [_normalize_bff_event({**base, **tx}) for tx in data["transactions"]]
-    return [_normalize_bff_event(data)]
+        items: list[dict[str, Any]] = []
+        for tx in data["transactions"]:
+            if not isinstance(tx, dict):
+                raise TypeError("Invalid transaction item in batch envelope")
+            tx_tenant = validate_tenant_access(envelope_tenant, tx.get("tenant_id"))
+            normalized = _normalize_bff_event({**base, **tx, "tenant_id": tx_tenant})
+            items.append(normalized)
+        return items
+    validated_tenant = validate_tenant_uuid(data.get("tenant_id"))
+    normalized_single = _normalize_bff_event({**data, "tenant_id": validated_tenant})
+    return [normalized_single]
 
 
 def _iter_payloads(event: dict[str, Any]) -> list[dict[str, Any]]:
+    if not isinstance(event, dict) or not event:
+        raise ValueError("Invalid Lambda event envelope: expected non-empty dict")
     payloads: list[dict[str, Any]] = []
     # 1. Kafka Event Source Mapping, self-managed (`records`: { "topic-partition": [ { "value": b64 } ] })
     if "records" in event and isinstance(event["records"], dict):
         for partition_records in event["records"].values():
+            if not isinstance(partition_records, list):
+                continue
             for rec in partition_records:
+                if not isinstance(rec, dict):
+                    continue
                 try:
-                    payloads.append(_decode_record_payload(rec.get("value", "{}")))
+                    decoded = _decode_record_payload(rec.get("value", "{}"))
+                    if isinstance(decoded, dict):
+                        payloads.append(decoded)
                 except (ValueError, TypeError) as exc:
                     logger.warning("skipping undecodable record: %s", type(exc).__name__)
     # 2. AWS SQS Event (`Records`: [ { "body": "..." } ])
     elif "Records" in event and isinstance(event["Records"], list):
         for rec in event["Records"]:
-            payloads.append(_decode_record_payload(rec.get("body", "{}")))
+            if not isinstance(rec, dict):
+                raise TypeError("Invalid SQS record envelope")
+            decoded = _decode_record_payload(rec.get("body", "{}"))
+            if not isinstance(decoded, dict):
+                raise TypeError("Invalid SQS record body: expected JSON object")
+            payloads.append(decoded)
     # 3. Direct invocation (single tx or batch `transactions`)
     else:
         payloads.append(event)
@@ -287,7 +321,8 @@ def _get_service(
             _CACHED_SERVICE = service
             _CACHED_COLLECTOR = collector
         return service, collector
-    assert _CACHED_COLLECTOR is not None
+    if _CACHED_COLLECTOR is None:
+        raise RuntimeError("Cached event collector is not initialized")
     _CACHED_COLLECTOR.published.clear()
     return _CACHED_SERVICE, _CACHED_COLLECTOR
 
@@ -370,56 +405,65 @@ def handler(
     else:
         raw_transactions, skipped = _extract_raw_transactions(event), 0
 
-    span_ctx = None
-    tracer = None
-    if otel_provider is not None:
-        try:
-            from opentelemetry import trace as otel_trace
-            from opentelemetry.trace.propagation.tracecontext import (
-                TraceContextTextMapPropagator,
-            )
+    first_tenant = raw_transactions[0].tenant_id if raw_transactions else ""
+    meta_trace = event.get("traceparent") if isinstance(event, dict) else None
+    if not meta_trace and isinstance(event, dict):
+        meta_trace = traceparent_from_trace_id(event.get("trace_id"))
+    set_log_context(first_tenant, meta_trace)
 
-            from src.observability import current_traceparent
+    try:
+        span_ctx = None
+        tracer = None
+        if otel_provider is not None:
+            try:
+                from opentelemetry import trace as otel_trace
+                from opentelemetry.trace.propagation.tracecontext import (
+                    TraceContextTextMapPropagator,
+                )
 
-            tracer = otel_trace.get_tracer("pfm-ai-worker-python")
-            parent_ctx = TraceContextTextMapPropagator().extract({"traceparent": current_traceparent()})
-            span_ctx = tracer.start_as_current_span("kafka.consume statement.raw.extracted", context=parent_ctx)
-        except Exception:  # noqa: BLE001
-            span_ctx = None
+                from src.observability import current_traceparent
 
-    if span_ctx is not None:
-        with span_ctx as span:
-            span.set_attribute("pfm.batch.size", len(raw_transactions))
+                tracer = otel_trace.get_tracer("pfm-ai-worker-python")
+                parent_ctx = TraceContextTextMapPropagator().extract({"traceparent": current_traceparent()})
+                span_ctx = tracer.start_as_current_span("kafka.consume statement.raw.extracted", context=parent_ctx)
+            except Exception:  # noqa: BLE001
+                span_ctx = None
+
+        if span_ctx is not None:
+            with span_ctx as span:
+                span.set_attribute("pfm.batch.size", len(raw_transactions))
+                categorized = [service.categorize_transaction(tx) for tx in raw_transactions]
+                downstream = getattr(collector, "_downstream", None)
+                flush = getattr(downstream, "flush", None)
+                if callable(flush):
+                    flush()
+                span.set_attribute("pfm.batch.processed", len(categorized))
+        else:
             categorized = [service.categorize_transaction(tx) for tx in raw_transactions]
             downstream = getattr(collector, "_downstream", None)
             flush = getattr(downstream, "flush", None)
             if callable(flush):
-                flush()
-            span.set_attribute("pfm.batch.processed", len(categorized))
-    else:
-        categorized = [service.categorize_transaction(tx) for tx in raw_transactions]
-        downstream = getattr(collector, "_downstream", None)
-        flush = getattr(downstream, "flush", None)
-        if callable(flush):
-            flush()  # raises KafkaPublishError => Lambda fails => ESM retries (consumer dedupes by idempotency_key)
+                flush()  # raises KafkaPublishError => Lambda fails => ESM retries (consumer dedupes by idempotency_key)
 
-    if otel_provider is not None:
-        try:
-            otel_provider.force_flush(timeout_millis=5000)
-        except Exception:  # noqa: BLE001
-            logger.debug("OTel force_flush skipped during Lambda teardown")
+        if otel_provider is not None:
+            try:
+                otel_provider.force_flush(timeout_millis=5000)
+            except Exception:  # noqa: BLE001
+                logger.debug("OTel force_flush skipped during Lambda teardown")
 
-    logger.info(
-        "batch processed | processed=%d skipped=%d published=%s",
-        len(categorized),
-        skipped,
-        callable(flush),
-    )
-    return {
-        "statusCode": 200,
-        "topic": os.getenv("TX_CATEGORIZED_TOPIC", "tx.categorized"),
-        "processedCount": len(categorized),
-        "skippedCount": skipped,
-        "published": callable(flush),
-        "events": [tx.model_dump(mode="json") for tx in collector.published],
-    }
+        logger.info(
+            "batch processed | processed=%d skipped=%d published=%s",
+            len(categorized),
+            skipped,
+            callable(flush),
+        )
+        return {
+            "statusCode": 200,
+            "topic": os.getenv("TX_CATEGORIZED_TOPIC", "tx.categorized"),
+            "processedCount": len(categorized),
+            "skippedCount": skipped,
+            "published": callable(flush),
+            "events": [tx.model_dump(mode="json") for tx in collector.published],
+        }
+    finally:
+        clear_log_context()

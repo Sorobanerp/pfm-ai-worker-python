@@ -194,7 +194,7 @@ def test_statement_consumer_single_and_batch() -> None:
         )
 
         single_payload = json.dumps({
-            "tenant_id": "tenant-1",
+            "tenant_id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
             "statement_id": "stmt-1",
             "idempotency_key": "idemp-12345678",  # gitleaks:allow
             "card_last_four": "1234",
@@ -214,7 +214,7 @@ def test_statement_consumer_single_and_batch() -> None:
         assert len(res_single) == 1
 
         batch_payload = json.dumps({
-            "tenant_id": "tenant-1",
+            "tenant_id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
             "statement_id": "stmt-1",
             "competence_date": "2026-04-10",
             "transactions": [
