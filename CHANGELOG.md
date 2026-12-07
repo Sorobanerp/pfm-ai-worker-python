@@ -6,6 +6,13 @@ Todas as alterações notáveis neste repositório são documentadas neste arqui
 
 ## [Unreleased]
 
+---
+
+## [2.0.0] - 2026-12-06
+
+### Breaking Changes
+- **Domínio Single-Owner (PF / PJ):** Sincronizados os stubs Protobuf/gRPC Python de `pfm-contracts` (`src/contracts/pfm/v1/`), removendo tipos e RPCs de família/membros/convites (`FamilyRole`, `FamilyMember`, `InviteFamilyMember`, `ListFamilyMembers`, `RemoveFamilyMember`) e adotando `AccountHolderType` (`PF` | `PJ`) e `SUBSCRIPTION_PLAN_BUSINESS_PJ`.
+
 ### Added
 - Entrypoint Serverless **AWS Lambda Arm64** (`src/adapter/in/lambda_handler.py`) conforme **ADR-009**: custo \$0 ocioso, sem conexão direta ao PostgreSQL (`InMemoryZeroDbRuleRepository`), compatível com eventos Kafka/Upstash, SQS e invocação direta, devolvendo eventos para `tx.categorized`.
 - Entrypoint contínuo **Kubernetes/KEDA** (`src/adapter/in/kafka_worker.py`) com `KafkaWorkerRunner` e *graceful shutdown* (`SIGTERM`/`SIGINT`).

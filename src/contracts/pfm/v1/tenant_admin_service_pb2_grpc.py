@@ -40,7 +40,7 @@ class TenantAdminServiceServicer:
     """Missing associated documentation comment in .proto file."""
 
     def ListTenants(self, request, context):
-        """Lists tenants with subscription, status, and quota metadata.
+        """Lists single-owner (PF/PJ) tenants with subscription, status, and quota metadata.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')

@@ -29,7 +29,7 @@ where = ["."]
 include = ["src*"]
 
 [tool.pytest.ini_options]
-pythonpath = ["."]
+pythonpath = [".", "src/contracts"]
 testpaths = ["tests"]
 addopts = "-v --tb=short"
 
