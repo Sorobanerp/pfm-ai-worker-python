@@ -17,10 +17,12 @@ def test_tenant_admin_contract_stubs():
 def test_user_profile_contract_stubs():
     req = user_profile_service_pb2.GetUserProfileRequest(
         tenant_id="11111111-1111-4111-8111-111111111111",
-        user_id="usr_test_123",
+        owner_user_id="usr_test_123",
     )
     assert req.tenant_id == "11111111-1111-4111-8111-111111111111"
-    assert req.user_id == "usr_test_123"
+    assert req.owner_user_id == "usr_test_123"
+    assert user_profile_service_pb2.ACCOUNT_HOLDER_TYPE_PF == 1
+    assert user_profile_service_pb2.ACCOUNT_HOLDER_TYPE_PJ == 2
 
     budget = user_profile_service_pb2.CategoryBudget(
         category_id="supermercado",
