@@ -75,15 +75,17 @@ def _consume_and_publish(headers, payload):
 
 
 def test_traceparent_propagates_consumer_to_producer():
-    out = _consume_and_publish([("traceparent", TP.encode())], {"tenant_id": "t1"})
+    tenant = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d"
+    out = _consume_and_publish([("traceparent", TP.encode())], {"tenant_id": tenant})
     clear_log_context()
     assert out["traceparent"] == TP.encode()
 
 
 def test_traceparent_from_metadata_trace_id_and_generated():
-    out = _consume_and_publish(None, {"metadata": {"tenant_id": "t1", "trace_id": "c" * 32}})
+    tenant = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d"
+    out = _consume_and_publish(None, {"metadata": {"tenant_id": tenant, "trace_id": "c" * 32}})
     assert out["traceparent"].decode().split("-")[1] == "c" * 32
-    out2 = _consume_and_publish(None, {"tenant_id": "t1"})
+    out2 = _consume_and_publish(None, {"tenant_id": tenant})
     clear_log_context()
     assert len(out2["traceparent"].decode().split("-")[1]) == 32
 

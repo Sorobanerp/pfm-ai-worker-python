@@ -11,8 +11,11 @@ from src.config import build_confluent_kafka_auth_config
 from src.domain.models import CategorizedTransaction, RawTransaction
 from src.observability import (
     clear_log_context,
+    mask_sensitive_pii,
     set_log_context,
     traceparent_from_trace_id,
+    validate_tenant_access,
+    validate_tenant_uuid,
 )
 
 logger = logging.getLogger(__name__)
@@ -53,38 +56,49 @@ class StatementRawExtractedConsumer:
         self, payload_bytes: bytes | str, headers: Any = None
     ) -> list[CategorizedTransaction]:
         """Parse a single/batch event, bind tenant_id + traceparent log/trace context, process each item."""
-        data: dict[str, Any] = (
+        data: Any = (
             json.loads(payload_bytes.decode("utf-8"))
             if isinstance(payload_bytes, bytes)
             else json.loads(payload_bytes)
         )
+        if not isinstance(data, dict) or not data:
+            raise ValueError("Invalid Kafka event envelope: expected non-empty JSON object")
         meta = data.get("metadata") if isinstance(data.get("metadata"), dict) else {}
-        tenant = self._header(headers, "tenant_id") or data.get("tenant_id") or meta.get("tenant_id") or ""
+        header_tenant = self._header(headers, "tenant_id")
+        body_tenant = data.get("tenant_id") or meta.get("tenant_id")
+        if header_tenant:
+            validated_tenant = validate_tenant_access(header_tenant, body_tenant)
+        else:
+            validated_tenant = validate_tenant_uuid(body_tenant)
         traceparent = self._header(headers, "traceparent") or traceparent_from_trace_id(
             meta.get("trace_id") or data.get("trace_id")
         )
-        set_log_context(str(tenant), traceparent)
+        set_log_context(validated_tenant, traceparent)
 
         # Support both single transaction payload and batch statement payload with `transactions` list
         if "transactions" in data and isinstance(data["transactions"], list):
             results: list[CategorizedTransaction] = []
-            tenant_id = data.get("tenant_id", "")
             statement_id = data.get("statement_id", "")
             card_last4 = data.get("card_last4", "0000")
             competence_date = data.get("competence_date")
             for item in data["transactions"]:
+                if not isinstance(item, dict):
+                    raise TypeError("Invalid transaction item in Kafka batch envelope")
+                item_tenant = validate_tenant_access(validated_tenant, item.get("tenant_id"))
                 merged = {
-                    "tenant_id": tenant_id,
+                    "tenant_id": item_tenant,
                     "statement_id": statement_id,
                     "card_last4": card_last4,
                     "competence_date": competence_date,
                     **item,
                 }
+                merged["tenant_id"] = item_tenant
                 raw_tx = RawTransaction.model_validate(merged)
                 results.append(self._pipeline_service.categorize_transaction(raw_tx))
             return results
 
-        raw_tx = RawTransaction.model_validate(self._normalize_event_dict(data))
+        normalized = self._normalize_event_dict({**data, "tenant_id": validated_tenant})
+        raw_tx = RawTransaction.model_validate(normalized)
         return [self._pipeline_service.categorize_transaction(raw_tx)]
 
     @staticmethod
@@ -130,7 +144,7 @@ class StatementRawExtractedConsumer:
                     getattr(item, "classification_layer", ""),
                 )
         except Exception as exc:  # noqa: BLE001
-            logger.warning("Malformed event routed to DLQ handling / skipped safely: %s", exc)
+            logger.warning("Malformed event routed to DLQ handling / skipped safely: %s", mask_sensitive_pii(str(exc)))
             self._consumer.commit(message=msg, asynchronous=False)
             clear_log_context()
             return []
