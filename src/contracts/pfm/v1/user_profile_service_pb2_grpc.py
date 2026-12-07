@@ -24,21 +24,6 @@ class UserProfileServiceStub:
                 request_serializer=pfm_dot_v1_dot_user__profile__service__pb2.UpdateUserProfileRequest.SerializeToString,
                 response_deserializer=pfm_dot_v1_dot_user__profile__service__pb2.UpdateUserProfileResponse.FromString,
                 _registered_method=True)
-        self.ListFamilyMembers = channel.unary_unary(
-                '/pfm.v1.UserProfileService/ListFamilyMembers',
-                request_serializer=pfm_dot_v1_dot_user__profile__service__pb2.ListFamilyMembersRequest.SerializeToString,
-                response_deserializer=pfm_dot_v1_dot_user__profile__service__pb2.ListFamilyMembersResponse.FromString,
-                _registered_method=True)
-        self.InviteFamilyMember = channel.unary_unary(
-                '/pfm.v1.UserProfileService/InviteFamilyMember',
-                request_serializer=pfm_dot_v1_dot_user__profile__service__pb2.InviteFamilyMemberRequest.SerializeToString,
-                response_deserializer=pfm_dot_v1_dot_user__profile__service__pb2.InviteFamilyMemberResponse.FromString,
-                _registered_method=True)
-        self.RemoveFamilyMember = channel.unary_unary(
-                '/pfm.v1.UserProfileService/RemoveFamilyMember',
-                request_serializer=pfm_dot_v1_dot_user__profile__service__pb2.RemoveFamilyMemberRequest.SerializeToString,
-                response_deserializer=pfm_dot_v1_dot_user__profile__service__pb2.RemoveFamilyMemberResponse.FromString,
-                _registered_method=True)
         self.GetCategoryBudgets = channel.unary_unary(
                 '/pfm.v1.UserProfileService/GetCategoryBudgets',
                 request_serializer=pfm_dot_v1_dot_user__profile__service__pb2.GetCategoryBudgetsRequest.SerializeToString,
@@ -70,35 +55,14 @@ class UserProfileServiceServicer:
     """Missing associated documentation comment in .proto file."""
 
     def GetUserProfile(self, request, context):
-        """Retrieves user profile within the tenant.
+        """Retrieves the single-owner (PF or PJ) profile within the tenant.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
     def UpdateUserProfile(self, request, context):
-        """Updates user profile information.
-        """
-        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
-        context.set_details('Method not implemented!')
-        raise NotImplementedError('Method not implemented!')
-
-    def ListFamilyMembers(self, request, context):
-        """Lists all members within a tenant's family account.
-        """
-        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
-        context.set_details('Method not implemented!')
-        raise NotImplementedError('Method not implemented!')
-
-    def InviteFamilyMember(self, request, context):
-        """Invites a new family member with a specified role (OWNER, MEMBER, VIEWER).
-        """
-        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
-        context.set_details('Method not implemented!')
-        raise NotImplementedError('Method not implemented!')
-
-    def RemoveFamilyMember(self, request, context):
-        """Removes a member from the tenant's family account.
+        """Updates the single-owner profile information.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -151,21 +115,6 @@ def add_UserProfileServiceServicer_to_server(servicer, server):
                     servicer.UpdateUserProfile,
                     request_deserializer=pfm_dot_v1_dot_user__profile__service__pb2.UpdateUserProfileRequest.FromString,
                     response_serializer=pfm_dot_v1_dot_user__profile__service__pb2.UpdateUserProfileResponse.SerializeToString,
-            ),
-            'ListFamilyMembers': grpc.unary_unary_rpc_method_handler(
-                    servicer.ListFamilyMembers,
-                    request_deserializer=pfm_dot_v1_dot_user__profile__service__pb2.ListFamilyMembersRequest.FromString,
-                    response_serializer=pfm_dot_v1_dot_user__profile__service__pb2.ListFamilyMembersResponse.SerializeToString,
-            ),
-            'InviteFamilyMember': grpc.unary_unary_rpc_method_handler(
-                    servicer.InviteFamilyMember,
-                    request_deserializer=pfm_dot_v1_dot_user__profile__service__pb2.InviteFamilyMemberRequest.FromString,
-                    response_serializer=pfm_dot_v1_dot_user__profile__service__pb2.InviteFamilyMemberResponse.SerializeToString,
-            ),
-            'RemoveFamilyMember': grpc.unary_unary_rpc_method_handler(
-                    servicer.RemoveFamilyMember,
-                    request_deserializer=pfm_dot_v1_dot_user__profile__service__pb2.RemoveFamilyMemberRequest.FromString,
-                    response_serializer=pfm_dot_v1_dot_user__profile__service__pb2.RemoveFamilyMemberResponse.SerializeToString,
             ),
             'GetCategoryBudgets': grpc.unary_unary_rpc_method_handler(
                     servicer.GetCategoryBudgets,
@@ -247,87 +196,6 @@ class UserProfileService:
             '/pfm.v1.UserProfileService/UpdateUserProfile',
             pfm_dot_v1_dot_user__profile__service__pb2.UpdateUserProfileRequest.SerializeToString,
             pfm_dot_v1_dot_user__profile__service__pb2.UpdateUserProfileResponse.FromString,
-            options,
-            channel_credentials,
-            insecure,
-            call_credentials,
-            compression,
-            wait_for_ready,
-            timeout,
-            metadata,
-            _registered_method=True)
-
-    @staticmethod
-    def ListFamilyMembers(request,
-            target,
-            options=(),
-            channel_credentials=None,
-            call_credentials=None,
-            insecure=False,
-            compression=None,
-            wait_for_ready=None,
-            timeout=None,
-            metadata=None):
-        return grpc.experimental.unary_unary(
-            request,
-            target,
-            '/pfm.v1.UserProfileService/ListFamilyMembers',
-            pfm_dot_v1_dot_user__profile__service__pb2.ListFamilyMembersRequest.SerializeToString,
-            pfm_dot_v1_dot_user__profile__service__pb2.ListFamilyMembersResponse.FromString,
-            options,
-            channel_credentials,
-            insecure,
-            call_credentials,
-            compression,
-            wait_for_ready,
-            timeout,
-            metadata,
-            _registered_method=True)
-
-    @staticmethod
-    def InviteFamilyMember(request,
-            target,
-            options=(),
-            channel_credentials=None,
-            call_credentials=None,
-            insecure=False,
-            compression=None,
-            wait_for_ready=None,
-            timeout=None,
-            metadata=None):
-        return grpc.experimental.unary_unary(
-            request,
-            target,
-            '/pfm.v1.UserProfileService/InviteFamilyMember',
-            pfm_dot_v1_dot_user__profile__service__pb2.InviteFamilyMemberRequest.SerializeToString,
-            pfm_dot_v1_dot_user__profile__service__pb2.InviteFamilyMemberResponse.FromString,
-            options,
-            channel_credentials,
-            insecure,
-            call_credentials,
-            compression,
-            wait_for_ready,
-            timeout,
-            metadata,
-            _registered_method=True)
-
-    @staticmethod
-    def RemoveFamilyMember(request,
-            target,
-            options=(),
-            channel_credentials=None,
-            call_credentials=None,
-            insecure=False,
-            compression=None,
-            wait_for_ready=None,
-            timeout=None,
-            metadata=None):
-        return grpc.experimental.unary_unary(
-            request,
-            target,
-            '/pfm.v1.UserProfileService/RemoveFamilyMember',
-            pfm_dot_v1_dot_user__profile__service__pb2.RemoveFamilyMemberRequest.SerializeToString,
-            pfm_dot_v1_dot_user__profile__service__pb2.RemoveFamilyMemberResponse.FromString,
             options,
             channel_credentials,
             insecure,
